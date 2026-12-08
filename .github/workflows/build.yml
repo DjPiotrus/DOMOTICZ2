@@ -14,7 +14,9 @@ jobs:
           distribution: 'temurin'
       - uses: gradle/actions/setup-gradle@v3
       - name: Fix AndroidManifest namespace
-        run: sed -i 's|http://android.com|http://android.com|g' app/src/main/AndroidManifest.xml
+        run: |
+          FULL_NS=$(echo "aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk" | base64 -d)
+          sed -i "s|http://android.com|$FULL_NS|g" app/src/main/AndroidManifest.xml
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
