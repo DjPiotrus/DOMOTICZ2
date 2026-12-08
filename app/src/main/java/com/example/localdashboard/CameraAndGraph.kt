@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
 
 @Composable
 fun CameraSnapshotView(
@@ -112,31 +113,58 @@ fun DomoticzHistoryGraphDialog(
 ) {
     var points by remember { mutableStateOf<List<Float>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var debugError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(tile.idx) {
+    LaunchedEffect(tile.idx, tile.kind) {
         val sensorParam = when (tile.kind) {
             DomoticzDeviceKind.POWER -> "counter"
             DomoticzDeviceKind.RAIN -> "rain"
+            DomoticzDeviceKind.UV -> "uv"
             else -> "temp"
         }
         points = withContext(Dispatchers.IO) {
             try {
                 val url = "${config.serverUrl}/json.htm?type=command&param=graph&sensor=$sensorParam&idx=${tile.idx}&range=day"
                 client.newCall(Request.Builder().url(url).addDomoticzAuth(config).build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext emptyList()
-                    val arr = JSONObject(resp.body?.string() ?: "{}").optJSONArray("result") ?: return@withContext emptyList()
+                    if (!resp.isSuccessful) {
+                        debugError = "Błąd HTTP: ${resp.code}"
+                        return@withContext emptyList()
+                    }
+                    val bodyStr = resp.body?.string() ?: "{}"
+                    val root = JSONObject(bodyStr)
+                    val arr = root.optJSONArray("result")
+                    if (arr == null || arr.length() == 0) {
+                        debugError = "Brak tablicy 'result' (sensor=$sensorParam, status=${root.optString("status")})"
+                        return@withContext emptyList()
+                    }
+
+                    val preferredKeys = when (tile.kind) {
+                        DomoticzDeviceKind.HUMIDITY -> listOf("hu", "v")
+                        DomoticzDeviceKind.POWER -> listOf("v", "v2", "eu", "u", "c")
+                        DomoticzDeviceKind.RAIN -> listOf("mm", "v")
+                        DomoticzDeviceKind.UV -> listOf("uvi", "v")
+                        DomoticzDeviceKind.THERMOSTAT -> listOf("se", "te", "v")
+                        else -> listOf("te", "hu", "v", "u", "mm", "uvi")
+                    }
+
                     (0 until arr.length()).mapNotNull { i ->
                         val o = arr.getJSONObject(i)
-                        when {
-                            tile.kind == DomoticzDeviceKind.HUMIDITY && o.has("hu") -> o.optDouble("hu").toFloat()
-                            o.has("te") -> o.optDouble("te").toFloat()
-                            o.has("v") -> o.optDouble("v").toFloat()
-                            o.has("mm") -> o.optDouble("mm").toFloat()
-                            else -> null
+                        var extracted: Float? = null
+                        for (key in preferredKeys) {
+                            if (o.has(key) && !o.isNull(key)) {
+                                val raw = o.optString(key, "").replace(',', '.').trim()
+                                val num = raw.toFloatOrNull()
+                                if (num != null && !num.isNaN() && !num.isInfinite()) {
+                                    extracted = num
+                                    break
+                                }
+                            }
                         }
+                        extracted
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                debugError = "Wyjątek: ${e.localizedMessage}"
                 emptyList()
             }
         }
@@ -152,12 +180,22 @@ fun DomoticzHistoryGraphDialog(
                     CircularProgressIndicator()
                 }
             } else if (points.size < 2) {
-                Text("Brak danych historycznych w Domoticzu.")
+                Column {
+                    Text("Brak danych historycznych w Domoticzu.")
+                    if (debugError != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(debugError!!, fontSize = 11.sp, color = Color(0xFFE57373))
+                    }
+                }
             } else {
                 val minVal = points.min()
                 val maxVal = points.max()
                 Column {
-                    Text("Min: $minVal  |  Max: $maxVal", fontSize = 12.sp, color = Color.LightGray)
+                    Text(
+                        "Min: ${String.format(Locale.FRANCE, "%.1f", minVal)}  |  Max: ${String.format(Locale.FRANCE, "%.1f", maxVal)}",
+                        fontSize = 12.sp,
+                        color = Color.LightGray
+                    )
                     Spacer(Modifier.height(8.dp))
                     Canvas(
                         modifier = Modifier
